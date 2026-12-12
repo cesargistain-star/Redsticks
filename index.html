@@ -3652,14 +3652,14 @@ go(0);
 </script>
 <script>
 // ══════════════════════════════════════════════════
-// REDSTICKS v36 · CAPA DE APP INSTALABLE
+// REDSTICKS v37 · CAPA DE APP INSTALABLE
 // No modifica el motor de cambios: solo instalacion, uso sin conexion,
 // pantalla siempre encendida, guardado al salir, aviso de version nueva,
 // reloj que sigue contando con el iPad bloqueado (v34), franjas por minuto (v34)
-// copia de seguridad / restauracion (v35) y capa visual (v36).
+// copia de seguridad / restauracion (v35), capa visual (v36), importador de roles PC y planilla 4x15 (v37).
 // ══════════════════════════════════════════════════
 (function(){
-  var APP_VERSION='v36';
+  var APP_VERSION='v37';
   var st={sw:'no',offline:false,persist:null,wake:false,waiting:null};
   function standalone(){
     return !!(window.navigator.standalone||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches));
@@ -3829,7 +3829,7 @@ go(0);
     }
   }
   try{
-    new MutationObserver(function(){ try{ deco(); }catch(e){} }).observe(document.getElementById('app'),{childList:true,subtree:true});
+    new MutationObserver(function(){ try{ deco(); }catch(e){} try{ rolesBtn(); }catch(e){} }).observe(document.getElementById('app'),{childList:true,subtree:true});
     deco();
   }catch(e){}
 
@@ -3982,6 +3982,288 @@ go(0);
     });
   }
   window.rsPanel=openPanel;
+
+  // 8 · Importar roles de PC desde Excel (v37)
+  // Lee la hoja de roles (jugador, posicion PCA + nivel, posicion PCD + nivel) y la vuelca en
+  // ROLES PC. Las valoraciones no van en el codigo: se leen del archivo en este dispositivo.
+  // Escala: en la Excel nivel 3 = ALTO; en la app R1 = primera opcion  ->  R = 4 - nivel.
+  var RP=null, RP_PCA=[['TIR','pca_t','TIRADOR'],['PAR','pca_p','PARADOR'],['SAC','pca_s','SACADOR']];
+  var RP_LBL={pcd1:'PCD1',pcd2:'PCD2',pcd3:'PCD3',pcd4:'PCD4',pca_t:'TIRADOR',pca_p:'PARADOR',pca_s:'SACADOR'};
+  var RP_KEYS=['pcd1','pcd2','pcd3','pcd4','pca_t','pca_p','pca_s'];
+  function rpPos(v){
+    var t=impNorm(v);
+    if(t.indexOf('PORT')===0) return 'GK';
+    if(t.indexOf('CENT')===0||t.indexOf('LAT')===0||t.indexOf('DEF')===0) return 'DEF';
+    if(t.indexOf('MED')===0) return 'MID';
+    if(t.indexOf('DEL')===0) return 'FWD';
+    return '';
+  }
+  function rpAnalyze(grid){
+    var hr=-1,nc=-1,r,c;
+    for(r=0;r<Math.min(grid.length,20)&&hr<0;r++){
+      var R=grid[r]||[];
+      for(c=0;c<R.length;c++){ var h=impNorm(R[c]); if(h==='JUGADOR'||h==='JUGADORES'||h==='JUGADORA'||h==='JUGADORAS'){ hr=r; nc=c; break; } }
+    }
+    if(hr<0) throw new Error('No encuentro la columna "Jugador" en la hoja');
+    var H=grid[hr], cols=[], posCol=-1;
+    for(c=nc+1;c<H.length;c++){
+      var hh=impNorm(H[c]); if(!hh||hh.indexOf('NIVEL')===0) continue;
+      var kind=hh.indexOf('PCA')>=0?'A':(hh.indexOf('PCD')>=0?'D':'');
+      if(!kind){ if(posCol<0&&hh.indexOf('POSICION')===0) posCol=c; continue; }
+      cols.push({c:c,lc:(impNorm(H[c+1]).indexOf('NIVEL')===0)?c+1:-1,kind:kind});
+    }
+    if(!cols.length) throw new Error('No encuentro columnas de PCA ni de PCD en la cabecera');
+    var rows=[], warns=[], started=false;
+    for(r=hr+1;r<grid.length;r++){
+      var G=grid[r]||[], nm=G[nc];
+      if(nm===undefined||nm===null||String(nm).trim()===''){ if(started) break; continue; }
+      started=true; nm=String(nm).trim().toUpperCase();
+      var pos=posCol>=0?rpPos(G[posCol]):'', roles={}, n=0;
+      for(var k=0;k<cols.length;k++){
+        var v=G[cols[k].c]; if(v===undefined||v===null||v==='') continue;
+        if(typeof v==='string'&&impNorm(v).indexOf('PORT')===0) continue;
+        var rid=null;
+        if(cols[k].kind==='A'){
+          var t=impNorm(v);
+          for(var a=0;a<RP_PCA.length;a++) if(t.indexOf(RP_PCA[a][0])===0) rid=RP_PCA[a][1];
+          if(!rid){ warns.push(nm+': rol de PCA "'+v+'" no reconocido (fila '+(r+1)+')'); continue; }
+        } else {
+          var pn=parseInt(v,10);
+          if(!(pn>=1&&pn<=4)){ warns.push(nm+': posicion de PCD "'+v+'" fuera de 1-4 (fila '+(r+1)+')'); continue; }
+          rid='pcd'+pn;
+        }
+        var lv=cols[k].lc>=0?parseInt(G[cols[k].lc],10):NaN;
+        if(!(lv>=1&&lv<=3)){ warns.push(nm+': '+RP_LBL[rid]+' sin nivel 1-3 (fila '+(r+1)+'), no se importa'); continue; }
+        var rk=4-lv;
+        if(!roles[rid]||rk<roles[rid]) roles[rid]=rk;
+        n++;
+      }
+      rows.push({name:nm,pos:pos,roles:roles,n:n});
+    }
+    if(!rows.length) throw new Error('La hoja no tiene jugadores debajo de la cabecera');
+    return {rows:rows,warns:warns};
+  }
+  function rpCands(pos){
+    return POOL.filter(function(p){ return pos==='GK'?p.pos==='GK':(pos?p.pos!=='GK':true); });
+  }
+  function rpMatch(name,pos){
+    var t=impNorm(name), conv=ROSTER.squad.concat(ROSTER.bench), L=rpCands(pos), cands=[], bs=0;
+    for(var i=0;i<L.length;i++){
+      var p=L[i], s=0, al=p.alias||[], ws=String(p.name).split(/[\s,]+/), w;
+      if(impNorm(p.nick)===t) s=10;
+      for(var a=0;a<al.length&&s<9;a++) if(impNorm(al[a])===t) s=9;
+      if(!s){
+        if(impNorm(p.name)===t) s=6;
+        for(w=0;w<ws.length;w++) if(ws[w]&&impNorm(ws[w])===t) s=Math.max(s,5);
+        if(!s&&t.length>=3){
+          if(impNorm(p.nick).indexOf(t)===0) s=2;
+          for(w=0;w<ws.length;w++) if(ws[w]&&impNorm(ws[w]).indexOf(t)===0) s=Math.max(s,1);
+        }
+      }
+      if(!s) continue;
+      if(s>bs){bs=s;cands=[p];} else if(s===bs) cands.push(p);
+    }
+    if(cands.length>1){ var cc=cands.filter(function(p){return conv.indexOf(p.id)>=0;}); if(cc.length===1) cands=cc; }
+    if(cands.length!==1) return null;
+    return {id:cands[0].id,sure:bs>=5};
+  }
+  function rpMod(h){ openMod(h); var bx=document.getElementById('mod-box'); if(bx){ bx.style.maxWidth='700px'; } }
+  function rpErr(x){
+    rpMod('<div class="mod-ttl" style="color:var(--r-ink)">NO SE PUDO IMPORTAR</div>'+
+      '<div style="font-size:12px;color:var(--t);margin-bottom:6px">'+impEsc(x&&x.message?x.message:String(x))+'</div>'+
+      '<div class="mod-acts"><button class="btn-n" style="flex:1" onclick="closeMod()">CERRAR</button></div>');
+  }
+  window.rsRolesImport=function(){
+    var inp=document.createElement('input'); inp.type='file';
+    inp.accept='.xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv';
+    inp.onchange=function(e){
+      var file=e.target.files[0]; if(!file) return;
+      var isCSV=/\.csv$/i.test(file.name), rd=new FileReader();
+      rd.onload=function(ev){
+        var p;
+        if(isCSV) p=Promise.resolve([impCSVGrid(ev.target.result)]);
+        else p=impUnzip(ev.target.result).then(function(files){
+          var sst=impSST(files['xl/sharedStrings.xml']), sh=impSheets(files), gs=[];
+          for(var i=0;i<sh.length;i++) gs.push(impSheetGrid(sh[i],sst));
+          return gs;
+        });
+        p.then(function(grids){
+          var an=null, err=null;
+          for(var i=0;i<grids.length&&!an;i++){ try{ an=rpAnalyze(grids[i]); }catch(x){ if(!err) err=x; } }
+          if(!an) throw err||new Error('No encuentro una hoja de roles en el archivo');
+          RP={file:file.name,rows:an.rows,warns:an.warns,map:{},sure:{},neu:{}};
+          for(var k=0;k<an.rows.length;k++){
+            var m=rpMatch(an.rows[k].name,an.rows[k].pos);
+            RP.map[an.rows[k].name]=m?m.id:''; RP.sure[an.rows[k].name]=!!(m&&m.sure);
+          }
+          rpStep1();
+        }).catch(rpErr);
+      };
+      if(isCSV) rd.readAsText(file); else rd.readAsArrayBuffer(file);
+    };
+    inp.click();
+  };
+  function rpOpts(row,sel){
+    var L=rpCands(row.pos).slice().sort(function(a,b){return a.nick<b.nick?-1:a.nick>b.nick?1:0;});
+    var h='<option value="">— elige —</option><option value="NEW"'+(sel==='NEW'?' selected':'')+'>+ NUEVO JUGADOR</option>';
+    for(var i=0;i<L.length;i++) h+='<option value="'+L[i].id+'"'+(sel===L[i].id?' selected':'')+'>#'+L[i].num+' '+impEsc(L[i].nick)+' · '+impEsc(L[i].name)+'</option>';
+    return h;
+  }
+  function rpHdr(n,t){
+    return '<div class="mod-ttl">ROLES PC DESDE EXCEL · '+n+'/2</div>'+
+      '<div style="font-size:12px;color:var(--t2);margin-bottom:10px"><b style="color:var(--t)">'+t+'</b> · '+impEsc(RP.file)+'</div>';
+  }
+  function rpStatus(){
+    var used={}, dup={}, nm, v, st={};
+    for(nm in RP.map){ v=RP.map[nm]; if(v&&v!=='NEW'){ if(used[v]) dup[v]=1; used[v]=1; } }
+    for(var k=0;k<RP.rows.length;k++){
+      nm=RP.rows[k].name; v=RP.map[nm];
+      st[nm]=!v?'SIN IDENTIFICAR':(v!=='NEW'&&dup[v])?'REPETIDO':v==='NEW'?'NUEVO':RP.sure[nm]?'OK':'REVISA';
+    }
+    return st;
+  }
+  function rpStep1(){
+    var st=rpStatus(), col={'SIN IDENTIFICAR':'var(--r-ink)','REPETIDO':'var(--r-ink)','NUEVO':'var(--b-ink)','OK':'var(--g-ink)','REVISA':'var(--a-ink)'};
+    var nOk=0,nChk=0,nBad=0,rows='';
+    for(var k=0;k<RP.rows.length;k++){
+      var row=RP.rows[k], nm=row.name, v=RP.map[nm], s=st[nm];
+      if(s==='OK') nOk++; else if(s==='NUEVO'||s==='REVISA') nChk++; else nBad++;
+      rows+='<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--bd);flex-wrap:wrap">'+
+        '<div style="min-width:86px;font-size:13px;font-weight:900;color:var(--t)">'+impEsc(nm)+(row.pos==='GK'?' <span style="font-size:9px;color:var(--p-ink)">POR</span>':'')+'</div>'+
+        '<select class="finp" style="flex:1;min-width:180px;min-height:38px;padding:6px 8px;font-size:12px" data-nm="'+impEsc(nm)+'" onchange="window.rsRpMap(this)">'+rpOpts(row,v)+'</select>'+
+        '<span style="font-size:10px;font-weight:800;letter-spacing:1px;color:'+col[s]+';min-width:104px;text-align:right">'+s+'</span>';
+      if(v==='NEW'){
+        var ni=RP.neu[nm]||{};
+        rows+='<div style="display:flex;gap:6px;width:100%;padding-left:94px">'+
+          '<input class="finp" style="max-width:80px;min-height:36px;padding:6px" type="number" placeholder="Dorsal" value="'+(ni.num||'')+'" data-nm="'+impEsc(nm)+'" data-f="num" oninput="window.rsRpNew(this)">'+
+          '<input class="finp" style="flex:1;min-height:36px;padding:6px" placeholder="APELLIDO Nombre" value="'+impEsc(ni.name||'')+'" data-nm="'+impEsc(nm)+'" data-f="name" oninput="window.rsRpNew(this)"></div>';
+      }
+      rows+='</div>';
+    }
+    var h=rpHdr(1,'RECONOCIMIENTO DE JUGADORES')+
+      '<div style="display:flex;gap:10px;margin-bottom:6px;font-size:11px;font-weight:800">'+
+      '<span style="color:var(--g-ink)">'+nOk+' OK</span><span style="color:var(--a-ink)">'+nChk+' A REVISAR</span><span style="color:var(--r-ink)">'+nBad+' PENDIENTES</span></div>'+
+      '<div style="font-size:11px;color:var(--t2);margin-bottom:4px">Lo que confirmes aqui se guarda como alias del jugador: la proxima vez la app lo reconocera sola.</div>'+rows;
+    for(var i=0;i<RP.warns.length;i++) h+='<div style="font-size:12px;color:var(--a-ink);margin-top:8px">&#9888; '+impEsc(RP.warns[i])+'</div>';
+    h+='<div class="mod-acts"><button class="btn-r" style="flex:1" id="rp-next" onclick="window.rsRpNext()">SIGUIENTE</button><button class="btn-n" onclick="closeMod()">CANCELAR</button></div>';
+    rpMod(h);
+  }
+  window.rsRpMap=function(sel){
+    var nm=sel.dataset.nm, v=sel.value;
+    RP.map[nm]=(v===''||v==='NEW')?v:parseInt(v,10); RP.sure[nm]=true;
+    var bx=document.getElementById('mod-box'), sc=bx?bx.scrollTop:0; rpStep1(); bx=document.getElementById('mod-box'); if(bx) bx.scrollTop=sc;
+  };
+  window.rsRpNew=function(inp){ var nm=inp.dataset.nm; if(!RP.neu[nm]) RP.neu[nm]={}; RP.neu[nm][inp.dataset.f]=inp.value; };
+  function rpChips(roles){
+    var h='';
+    for(var i=0;i<RP_KEYS.length;i++){ var k=RP_KEYS[i]; if(roles[k]) h+='<span style="display:inline-block;margin:1px 6px 1px 0;white-space:nowrap"><span style="font-size:10px;color:var(--t2);letter-spacing:.04em">'+RP_LBL[k]+'</span> <b class="rk rk'+roles[k]+'" style="display:inline-block;min-width:0;padding:1px 6px">R'+roles[k]+'</b></span>'; }
+    return h||'<span style="color:var(--t3)">sin roles de PC</span>';
+  }
+  function rpSame(a,b){ for(var i=0;i<RP_KEYS.length;i++) if((a[RP_KEYS[i]]||0)!==(b[RP_KEYS[i]]||0)) return false; return true; }
+  window.rsRpNext=function(){
+    var st=rpStatus(), nums={}, i;
+    for(i=0;i<POOL.length;i++) nums[POOL[i].num]=POOL[i].nick;
+    for(i=0;i<RP.rows.length;i++){
+      var nm=RP.rows[i].name, s=st[nm];
+      if(s==='SIN IDENTIFICAR') return say('Falta identificar a '+nm,'warn');
+      if(s==='REPETIDO') return say(nm+' apunta al mismo jugador que otra fila','warn');
+      if(s==='NUEVO'){
+        var ni=RP.neu[nm]||{}, d=parseInt(ni.num,10);
+        if(!d) return say('Pon el dorsal de '+nm,'warn');
+        if(nums[d]) return say('El dorsal #'+d+' ya es de '+nums[d],'warn');
+        nums[d]=nm;
+      }
+    }
+    rpStep2();
+  };
+  function rpStep2(){
+    var conv=ROSTER.squad.concat(ROSTER.bench), nCh=0, nRoles=0, nNo=0, rows='';
+    for(var k=0;k<RP.rows.length;k++){
+      var row=RP.rows[k], v=RP.map[row.name], p=v==='NEW'?null:gP(v), cur=p?(ROSTER.roles[p.id]||{}):{};
+      var same=p&&rpSame(cur,row.roles); if(!same) nCh++; nRoles+=row.n;
+      var isConv=p&&conv.indexOf(p.id)>=0; if(!isConv) nNo++;
+      var who=p?('#'+p.num+' '+impEsc(p.nick)):('#'+parseInt(RP.neu[row.name].num,10)+' '+impEsc(row.name)+' <span style="font-size:9px;color:var(--b-ink)">NUEVO</span>');
+      rows+='<div style="display:flex;gap:10px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--line)">'+
+        '<div style="min-width:130px;font-size:13px;font-weight:800">'+who+(isConv?'':' <span style="font-size:9px;color:var(--t3)">NO CONV.</span>')+'</div>'+
+        '<div style="flex:1;font-size:12px">'+rpChips(row.roles)+'</div>'+
+        '<div style="font-size:10px;font-weight:800;letter-spacing:1px;color:'+(same?'var(--t3)':'var(--a-ink)')+'">'+(same?'IGUAL':'CAMBIA')+'</div></div>';
+    }
+    var h=rpHdr(2,'CONFIRMAR')+
+      '<div style="font-size:12px;color:var(--t2);margin-bottom:8px">'+RP.rows.length+' jugadores · '+nRoles+' roles · <b style="color:var(--a-ink)">'+nCh+' cambian</b> respecto a lo que hay ahora.<br>'+
+      'Escala convertida: nivel 3 de la Excel = R1, nivel 2 = R2, nivel 1 = R3. PCD: 1 salidor, 2 izquierda del portero, 3 derecha del portero, 4 bajo palos.<br>'+
+      'Solo se sustituyen los roles de PC de estos jugadores; el resto de la plantilla y el plan de cambios no se tocan.'+
+      (nNo?'<br>'+nNo+' no convocados: sus roles se guardan y apareceran en ROLES PC cuando los convoques.':'')+'</div>'+rows+
+      '<div class="mod-acts"><button class="btn-r" style="flex:1" id="rp-apply" onclick="window.rsRpApply()">IMPORTAR ROLES</button>'+
+      '<button class="btn-n" onclick="window.rsRpBack()">ATRAS</button><button class="btn-n" onclick="closeMod()">CANCELAR</button></div>';
+    rpMod(h); var bx=document.getElementById('mod-box'); if(bx) bx.scrollTop=0;
+  }
+  window.rsRpBack=function(){ rpStep1(); };
+  window.rsRpApply=function(){
+    try{ snap('Antes de importar roles PC'); }catch(e){}
+    var t0=Date.now(), n=0;
+    for(var k=0;k<RP.rows.length;k++){
+      var row=RP.rows[k], v=RP.map[row.name], p;
+      if(v==='NEW'){
+        var ni=RP.neu[row.name];
+        p={id:t0+k,num:parseInt(ni.num,10),name:String(ni.name||row.name).trim(),nick:row.name,pos:row.pos||'MID',roles:{},alias:[]};
+        POOL.push(p); MATCH.pos[p.id]={x:50,y:50};
+      } else p=gP(v);
+      if(!p) continue;
+      if(impNorm(p.nick)!==impNorm(row.name)){
+        if(!p.alias) p.alias=[];
+        var have=false; for(var a=0;a<p.alias.length;a++) if(impNorm(p.alias[a])===impNorm(row.name)) have=true;
+        if(!have) p.alias.push(row.name);
+      }
+      var R=ROSTER.roles[p.id]||(ROSTER.roles[p.id]={});
+      for(var i=0;i<RP_KEYS.length;i++) delete R[RP_KEYS[i]];
+      for(var rid in row.roles) R[rid]=row.roles[rid];
+      n++;
+    }
+    RP=null; closeMod(); save();
+    try{ if(CUR===0) rPlantilla(); else if(CUR===2) rPartido(); }catch(e){}
+    say('Roles de PC importados: '+n+' jugadores','ok');
+  };
+  function rolesBtn(){
+    var t=document.querySelector('#app .roles-tbl'); if(!t||document.getElementById('rs-imp-roles')) return;
+    var card=t.closest?t.closest('.tbl-card'):null, host=card&&card.parentNode; if(!host) return;
+    var b=document.createElement('button');
+    b.id='rs-imp-roles'; b.type='button'; b.className='mir-btn'; b.innerHTML='&#8595; IMPORTAR ROLES PC (EXCEL)';
+    b.style.cssText='border-color:var(--g);color:var(--g-ink);margin:0 0 12px;display:block';
+    b.onclick=function(){ window.rsRolesImport(); };
+    var lbl=card.previousElementSibling, hint=lbl&&lbl.previousElementSibling;
+    host.insertBefore(b,hint||lbl||card);
+  }
+
+  // 9 · Planilla de rotacion "4x15" del cuerpo tecnico (v37)
+  // El formato nuevo trae una fila de titulo por cuarto ("CUARTO 1", celdas combinadas), una
+  // columna "EN CAMPO" con el recuento y el panel de PC pegado a la derecha de los minutos.
+  // El lector los confundia con nombres de jugadores.
+  // Se limpian antes de pasar la hoja al lector de siempre; las planillas antiguas no tienen
+  // ni esas filas ni esa columna, asi que para ellas no cambia nada.
+  function cleanGrid(grid){
+    var r,c,R,n=0;
+    for(r=0;r<grid.length;r++){
+      R=grid[r]; if(!R) continue;
+      var first=null, same=true, cnt=0;
+      for(c=0;c<R.length;c++){
+        var v=R[c]; if(v===undefined||v===null||String(v).trim()==='') continue;
+        cnt++; if(first===null) first=String(v).trim(); else if(String(v).trim()!==first){ same=false; break; }
+      }
+      if(cnt&&same&&/^(CUARTO|QUARTER|PERIODO|Q)\s*\.?\s*[1-4]$/i.test(first)){ grid[r]=[]; n++; }
+    }
+    for(r=0;r<Math.min(grid.length,8);r++){
+      R=grid[r]; if(!R) continue;
+      for(c=0;c<R.length;c++){
+        if(typeof R[c]==='string'&&/^(ENCAMPO|PCDEFENSA|PCATAQUE|PCD|PCA|SACADOR\d?|PARADOR\d?|TIRADOR\d?|STROKE)$/.test(impNorm(R[c]))){
+          for(var rr=0;rr<grid.length;rr++) if(grid[rr]&&grid[rr][c]!==undefined) delete grid[rr][c];
+          n++;
+        }
+      }
+    }
+    return n;
+  }
+  var _impAn=window.impAnalyze;
+  if(typeof _impAn==='function') window.impAnalyze=function(grid){ try{ cleanGrid(grid); }catch(e){} return _impAn.apply(this,arguments); };
 
   addChip();
   window.RS_APP={version:APP_VERSION,state:st,standalone:standalone};
